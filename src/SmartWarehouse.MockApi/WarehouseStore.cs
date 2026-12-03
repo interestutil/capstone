@@ -501,7 +501,7 @@ public sealed class WarehouseStore
             return _shelves
                 .Where(s => string.Equals(s.LedDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(s => s.LedIndex)
-                .Select(s => new LedDto(s.LedIndex, nextByWorker.Contains(s.Id), s.Code))
+                .Select(s => new LedDto(s.LedIndex, s.Code, 0, nextByWorker.Contains(s.Id)))
                 .ToList();
         }
     }

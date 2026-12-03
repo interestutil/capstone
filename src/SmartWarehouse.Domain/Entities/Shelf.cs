@@ -17,6 +17,7 @@ public sealed class Shelf
     public MapNode Node { get; set; } = null!;
     public string? LedDeviceId { get; set; }
     public int LedIndex { get; set; }
+    public List<ShelfLed> Leds { get; set; } = [];
 
     public int Available => OnHand - Committed;
     public bool IsFull => OnHand >= MaxCapacity;

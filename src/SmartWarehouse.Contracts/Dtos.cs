@@ -40,7 +40,7 @@ public record InventoryRowDto(
     int Available,
     int ShelfCount);
 
-public record WorkerDto(int Id, string Email, string FullName, bool IsActive);
+public record WorkerDto(int Id, string Email, string FullName, bool IsActive, int? LedSlot = null);
 
 public record CreateOrderRequest(int BranchId, DateTime Deadline, List<CreateOrderLineRequest> Lines);
 
@@ -116,7 +116,7 @@ public record RouteLegDto(
 
 public record PointDto(double X, double Y);
 
-public record LedDto(int LedIndex, bool On, string? ShelfCode);
+public record LedDto(int LedIndex, string ShelfCode, int WorkerSlot, bool On);
 
 public record ApiError(
     string Message,

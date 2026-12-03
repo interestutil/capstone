@@ -57,22 +57,49 @@ public sealed class RoutingService(IWarehouseRepository repo, IShelfRepository s
 
     public async Task<List<LedDto>> GetLedsAsync(string deviceId, CancellationToken ct)
     {
+        var ledRows = await shelves.ListLedsByDeviceAsync(deviceId, ct);
+        if (ledRows.Count == 0)
+            throw WarehouseException.NotFound($"Unknown device: '{deviceId}'");
+
+        var workers = await repo.ListWorkersAsync(ct);
+        var workerSlots = workers
+            .Where(w => w.LedSlot.HasValue)
+            .ToDictionary(w => w.Id, w => w.LedSlot!.Value);
+
         var orders = await repo.ListOrdersAsync(null, ct);
-        var nextByWorker = new HashSet<int>();
-        foreach (var group in orders
-                     .Where(o => o.Status is OrderStatuses.Assigned or OrderStatuses.InProgress)
+        var activeOrders = orders
+            .Where(o => o.Status is OrderStatuses.Assigned or OrderStatuses.InProgress)
+            .OrderBy(o => o.Status == OrderStatuses.InProgress ? 0 : 1)
+            .ThenBy(o => o.CreatedAt)
+            .ToList();
+
+        var orderLookup = activeOrders.ToDictionary(o => o.Id);
+
+        var activeShelfSlots = new HashSet<(int ShelfId, int WorkerSlot)>();
+        foreach (var group in activeOrders
                      .SelectMany(o => o.Lines)
                      .Where(l => l.Status == LineStatuses.Pending)
                      .GroupBy(l => l.AssignedWorkerId))
         {
-            nextByWorker.Add(group.OrderBy(l => l.PickSequence).First().ShelfId);
+            var workerId = group.Key;
+            if (workerSlots.TryGetValue(workerId, out var slot))
+            {
+                var nextLine = group
+                    .OrderBy(l => orderLookup[l.OrderId].Status == OrderStatuses.InProgress ? 0 : 1)
+                    .ThenBy(l => orderLookup[l.OrderId].CreatedAt)
+                    .ThenBy(l => l.PickSequence)
+                    .First();
+                activeShelfSlots.Add((nextLine.ShelfId, slot));
+            }
         }
 
-        var shelfList = await shelves.ListAsync(ct);
-        return shelfList
-            .Where(s => string.Equals(s.LedDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(s => s.LedIndex)
-            .Select(s => new LedDto(s.LedIndex, nextByWorker.Contains(s.Id), s.Code))
+        return ledRows
+            .OrderBy(l => l.LedIndex)
+            .Select(l => new LedDto(
+                l.LedIndex,
+                l.Shelf.Code,
+                l.WorkerSlot,
+                activeShelfSlots.Contains((l.ShelfId, l.WorkerSlot))))
             .ToList();
     }
 

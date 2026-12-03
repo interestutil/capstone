@@ -43,7 +43,7 @@ public static class DtoMapper
             inbound.CreatedAt, inbound.PlacedAt);
 
     public static WorkerDto ToWorkerDto(this User user) =>
-        new(user.Id, user.Email, user.FullName, user.IsActive);
+        new(user.Id, user.Email, user.FullName, user.IsActive, user.LedSlot);
 
     public static BranchDto ToDto(this Branch branch) => new(branch.Id, branch.Name);
 }

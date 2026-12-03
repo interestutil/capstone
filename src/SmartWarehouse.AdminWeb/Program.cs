@@ -8,7 +8,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddTransient<JwtAuthHandler>();
 builder.Services.AddHttpClient<WarehouseApiClient>((sp, client) =>
     {
-        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ApiOptions>>().Value;
+        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<ApiOptions>>().CurrentValue;
         client.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
         client.Timeout = TimeSpan.FromSeconds(15);
     })

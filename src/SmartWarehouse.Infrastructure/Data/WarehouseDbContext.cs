@@ -15,6 +15,7 @@ public sealed class WarehouseDbContext(DbContextOptions<WarehouseDbContext> opti
     public DbSet<InboundOrder> InboundOrders => Set<InboundOrder>();
     public DbSet<MapNode> MapNodes => Set<MapNode>();
     public DbSet<MapEdge> MapEdges => Set<MapEdge>();
+    public DbSet<ShelfLed> ShelfLeds => Set<ShelfLed>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -26,6 +27,7 @@ public sealed class WarehouseDbContext(DbContextOptions<WarehouseDbContext> opti
             e.Property(x => x.PasswordHash).HasMaxLength(500).IsRequired();
             e.Property(x => x.FullName).HasMaxLength(200).IsRequired();
             e.Property(x => x.Role).HasMaxLength(20).IsRequired();
+            e.Property(x => x.LedSlot);
         });
 
         modelBuilder.Entity<Branch>(e =>
@@ -104,6 +106,15 @@ public sealed class WarehouseDbContext(DbContextOptions<WarehouseDbContext> opti
             e.ToTable("MapEdges");
             e.HasOne(x => x.FromNode).WithMany().HasForeignKey(x => x.FromNodeId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.ToNode).WithMany().HasForeignKey(x => x.ToNodeId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ShelfLed>(e =>
+        {
+            e.ToTable("ShelfLeds");
+            e.Property(x => x.DeviceId).HasMaxLength(80).IsRequired();
+            e.HasIndex(x => new { x.ShelfId, x.WorkerSlot }).IsUnique();
+            e.HasIndex(x => new { x.DeviceId, x.LedIndex }).IsUnique();
+            e.HasOne(x => x.Shelf).WithMany(s => s.Leds).HasForeignKey(x => x.ShelfId).OnDelete(DeleteBehavior.Cascade);
         });
 
         WarehouseSeed.ApplyCatalog(modelBuilder);

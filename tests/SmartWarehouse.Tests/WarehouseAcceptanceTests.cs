@@ -32,7 +32,7 @@ public sealed class WarehouseAcceptanceTests : IClassFixture<ApiFactory>
         var shelves = await Get<List<ShelfDto>>("api/shelves");
         var r1 = shelves.Single(s => s.Code == "R1-L1");
         var r2 = shelves.Single(s => s.Code == "R2-L1");
-        var r3 = shelves.Single(s => s.Code == "R3-L1");
+        var r3 = shelves.Single(s => s.Code == "R2-L3");
         var empty = shelves.Single(s => s.Code == "R1-L2");
         Assert.True(empty.IsEmpty);
 
@@ -112,6 +112,8 @@ public sealed class WarehouseAcceptanceTests : IClassFixture<ApiFactory>
         Assert.Equal("shelf", route.Legs.First().Kind);
         Assert.Equal("dock", route.Legs.Last().Kind);
         Assert.Contains(route.Legs, l => l.ShelfId == r1.Id);
+        await Post<OrderDetailDto>($"api/orders/{first.Id}/lines/{first.Lines[0].Id}/pick", new ConfirmPickRequest("P-1001"));
+        await Post<OrderDetailDto>($"api/orders/{first.Id}/handoff", null);
 
         UseToken(ahmed.Token);
         var inbound = await Post<InboundDto>("api/inbound", new CreateInboundRequest("C-1001", 4, "V-100"));
@@ -138,6 +140,101 @@ public sealed class WarehouseAcceptanceTests : IClassFixture<ApiFactory>
     {
         var response = await _client.PostAsJsonAsync("api/auth/login", new LoginRequest("admin@warehouse.local", "nope"), Json);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Led_polling_supports_per_worker_colors_and_same_shelf_targets()
+    {
+        var admin = await Login("admin@warehouse.local", "Admin123!");
+        var ahmed = await Login("ahmed@warehouse.local", "Worker123!");
+        var sara = await Login("sara@warehouse.local", "Worker123!");
+
+        UseToken(admin.Token);
+        var workers = await Get<List<WorkerDto>>("api/workers");
+        var ahmedWorker = workers.Single(w => w.Email == "ahmed@warehouse.local");
+        var saraWorker = workers.Single(w => w.Email == "sara@warehouse.local");
+        Assert.Equal(0, ahmedWorker.LedSlot);
+        Assert.Equal(1, saraWorker.LedSlot);
+
+        // Complete any pending lines from prior tests so we test from a clean slate
+        var priorOrders = await Get<List<OrderSummaryDto>>("api/orders");
+        foreach (var po in priorOrders.Where(o => o.Status is OrderStatuses.Assigned or OrderStatuses.InProgress))
+        {
+            var detail = await Get<OrderDetailDto>($"api/orders/{po.Id}");
+            foreach (var l in detail.Lines.Where(l => l.Status == LineStatuses.Pending))
+            {
+                UseToken(l.AssignedWorkerId == ahmedWorker.Id ? ahmed.Token : sara.Token);
+                var barcode = l.ProductId == 1 ? "P-1001" : l.ProductId == 2 ? "P-1002" : l.ProductId == 3 ? "P-2001" : "P-2002";
+                await Post<OrderDetailDto>($"api/orders/{po.Id}/lines/{l.Id}/pick", new ConfirmPickRequest(barcode));
+            }
+            UseToken(ahmed.Token);
+            try { await Post<OrderDetailDto>($"api/orders/{po.Id}/handoff", null); } catch { }
+            UseToken(sara.Token);
+            try { await Post<OrderDetailDto>($"api/orders/{po.Id}/handoff", null); } catch { }
+        }
+
+        // Anonymous access without token to unknown device returns 404
+        _client.DefaultRequestHeaders.Authorization = null;
+        var notFound = await _client.GetAsync("api/devices/unknown-device/leds");
+        Assert.Equal(HttpStatusCode.NotFound, notFound.StatusCode);
+
+        var notFoundBody = await notFound.Content.ReadFromJsonAsync<ApiError>(Json);
+        Assert.Contains("Unknown device", notFoundBody!.Message);
+
+        // All 16 LEDs are returned in stable order by ledIndex
+        var initialLeds = await Get<List<LedDto>>("api/devices/esp32-1/leds");
+        Assert.Equal(16, initialLeds.Count);
+        for (var i = 0; i < 16; i++)
+        {
+            Assert.Equal(i, initialLeds[i].LedIndex);
+        }
+
+        UseToken(admin.Token);
+        var shelves = await Get<List<ShelfDto>>("api/shelves");
+        var r2 = shelves.Single(s => s.Code == "R2-L1");
+        var r3 = shelves.Single(s => s.Code == "R2-L3");
+
+        // Create order where BOTH Ahmed (slot 0) and Sara (slot 1) have their next pending pick on the SAME shelf (R2-L1)!
+        var sameShelfOrder = await Post<OrderDetailDto>("api/orders", new CreateOrderRequest(
+            1, DateTime.UtcNow.AddHours(4),
+            [
+                new CreateOrderLineRequest(r2.Id, r2.ProductId!.Value, 1, ahmedWorker.Id),
+                new CreateOrderLineRequest(r2.Id, r2.ProductId!.Value, 1, saraWorker.Id),
+                new CreateOrderLineRequest(r3.Id, r3.ProductId!.Value, 1, ahmedWorker.Id)
+            ]));
+
+        // Anonymous query to esp32-1
+        _client.DefaultRequestHeaders.Authorization = null;
+        var activeLeds = await Get<List<LedDto>>("api/devices/esp32-1/leds");
+        Assert.Equal(16, activeLeds.Count);
+
+        // Shelf R2-L1 has slot 0 (Ahmed) and slot 1 (Sara) - BOTH must be ON
+        var r2Slot0 = activeLeds.Single(l => l.ShelfCode == "R2-L1" && l.WorkerSlot == 0);
+        var r2Slot1 = activeLeds.Single(l => l.ShelfCode == "R2-L1" && l.WorkerSlot == 1);
+        Assert.True(r2Slot0.On);
+        Assert.True(r2Slot1.On);
+
+        // Shelf R2-L3 has slot 0 (Ahmed) as 2nd line, so it should be OFF right now
+        var r3Slot0 = activeLeds.Single(l => l.ShelfCode == "R2-L3" && l.WorkerSlot == 0);
+        Assert.False(r3Slot0.On);
+
+        // Now Ahmed confirms pick on R2-L1
+        UseToken(ahmed.Token);
+        var ahmedFirstLine = sameShelfOrder.Lines.First(l => l.AssignedWorkerId == ahmedWorker.Id && l.ShelfId == r2.Id);
+        await Post<OrderDetailDto>($"api/orders/{sameShelfOrder.Id}/lines/{ahmedFirstLine.Id}/pick", new ConfirmPickRequest("P-2001"));
+
+        // Now re-poll esp32-1:
+        // Ahmed's LED on R2-L1 (slot 0) turns OFF, Ahmed's next line on R2-L3 (slot 0) turns ON!
+        // Sara's LED on R2-L1 (slot 1) remains ON!
+        _client.DefaultRequestHeaders.Authorization = null;
+        var afterPickLeds = await Get<List<LedDto>>("api/devices/esp32-1/leds");
+        var r2Slot0After = afterPickLeds.Single(l => l.ShelfCode == "R2-L1" && l.WorkerSlot == 0);
+        var r2Slot1After = afterPickLeds.Single(l => l.ShelfCode == "R2-L1" && l.WorkerSlot == 1);
+        var r3Slot0After = afterPickLeds.Single(l => l.ShelfCode == "R2-L3" && l.WorkerSlot == 0);
+
+        Assert.False(r2Slot0After.On);
+        Assert.True(r2Slot1After.On);
+        Assert.True(r3Slot0After.On);
     }
 
     private async Task<LoginResponse> Login(string email, string password)

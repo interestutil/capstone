@@ -21,6 +21,14 @@ public sealed class ShelfRepository(WarehouseDbContext db) : IShelfRepository
             .ThenBy(s => s.Level)
             .ToListAsync(ct);
 
+    public Task<List<ShelfLed>> ListLedsByDeviceAsync(string deviceId, CancellationToken ct) =>
+        db.ShelfLeds
+            .AsNoTracking()
+            .Include(l => l.Shelf)
+            .Where(l => l.DeviceId == deviceId)
+            .OrderBy(l => l.LedIndex)
+            .ToListAsync(ct);
+
     public async Task<bool> TryIncreaseCommittedAsync(int shelfId, int qty, CancellationToken ct)
     {
         var rows = await db.Shelves

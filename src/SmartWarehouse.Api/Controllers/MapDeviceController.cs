@@ -19,6 +19,8 @@ public sealed class MapDeviceController(RoutingService routing) : ControllerBase
 
     [AllowAnonymous]
     [HttpGet("devices/{deviceId}/leds")]
+    [ProducesResponseType(typeof(List<LedDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiError), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<List<LedDto>>> Leds(string deviceId, CancellationToken ct) =>
         Ok(await routing.GetLedsAsync(deviceId, ct));
 }
